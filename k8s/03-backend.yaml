@@ -1,0 +1,139 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cartify-backend
+  namespace: cartify
+  labels:
+    app: cartify-backend
+    component: api
+spec:
+  replicas: 2  # Multiple replicas for load balancing
+  selector:
+    matchLabels:
+      app: cartify-backend
+  template:
+    metadata:
+      labels:
+        app: cartify-backend
+        component: api
+    spec:
+      initContainers:
+      - name: wait-for-db
+        image: postgres:15-alpine
+        command: 
+        - sh
+        - -c
+        - |
+          until pg_isready -h cartify-db-service -p 5432 -U cartify_user; do
+            echo "Waiting for database..."
+            sleep 2
+          done
+          echo "Database is ready!"
+        env:
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: cartify-secrets
+              key: POSTGRES_PASSWORD
+      containers:
+      - name: backend
+        image: cartify-backend-node:latest
+        imagePullPolicy: Never  # For local development with minikube
+        ports:
+        - containerPort: 8000
+          name: http
+        env:
+        # Node.js specific environment variables
+        - name: NODE_ENV
+          value: "production"
+        - name: PORT
+          value: "8000"
+        - name: DATABASE_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: cartify-config
+              key: DATABASE_HOST
+        - name: DATABASE_PORT
+          value: "5432"
+        - name: POSTGRES_DB
+          value: "cartify_db"
+        - name: POSTGRES_USER
+          value: "cartify_user"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: cartify-secrets
+              key: POSTGRES_PASSWORD
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        # Security context
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false
+      restartPolicy: Always
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cartify-backend-service
+  namespace: cartify
+  labels:
+    app: cartify-backend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 8000
+    targetPort: 8000
+    protocol: TCP
+    name: http
+  selector:
+    app: cartify-backend
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cartify-backend-hpa
+  namespace: cartify
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cartify-backend
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
